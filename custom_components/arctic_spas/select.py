@@ -71,7 +71,7 @@ class ArcticSpaHeatNow(CoordinatorEntity[ArcticSpaCoordinator], SelectEntity):
         return (
             super().available
             and bool((self.coordinator.data or {}).get("connected"))
-            and self._economy.heaters is not None
+            and self._economy.settings is not None
         )
 
     @property

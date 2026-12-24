@@ -1,5 +1,5 @@
 """Direct economy controls, with HA services and simulated native replies."""
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import aiomqtt
@@ -26,7 +26,7 @@ class Spa:
     def __init__(self, hass):
         self.hass = hass
         self.settings = {
-            "PeakHeater": 0, "MidPeakHeater": 0, "TSP": 102, "PeakOzone": 0,
+            "PeakHeater": 0, "MidPeakHeater": 0, "TSP": 102, "PeakOzone": 1,
             "MidPeakFilter": 1, "Mode2": 3, "EndMode2": 44, "Mon": True,
         }
         self.writes = []
@@ -229,3 +229,157 @@ async def test_heating_already_allowed(hass, spa):
         await spa.select("1 hour")
     assert not spa.writes
     assert hass.states.get(HEAT).state == "Follow schedule"
+
+
+async def test_weekday_override_leaves_equipment_settings_intact(hass, spa):
+    """A weekday pause bypasses all three restrictions and leaves other days alone."""
+    spa.settings.update(dict.fromkeys(native_protocol.ECONOMY_DAYS, True))
+    spa.settings.update({"PeakFilter": 0, "PeakOzone": 0, "MidPeakOzone": 0})
+    before = spa.settings.copy()
+    now = dt_util.utcnow() + timedelta(days=1)
+    day = native_protocol.ECONOMY_DAYS[dt_util.as_local(now).weekday()]
+    # Use local noon so this test never accidentally straddles midnight.
+    noon = dt_util.as_utc(dt_util.as_local(now).replace(hour=12))
+    with patch.object(dt_util, "utcnow", return_value=noon):
+        await spa.select("2 hours")
+    assert spa.writes == [{day: False}]
+    assert spa.writes[0][day] is False
+    assert spa.settings == {**before, day: False}
+    spa.client._handle_topic("live", {"Econ": 0})
+    assert hass.states.get("binary_sensor.tub_economy_mode").state == "off"
+    spa.settings["PeakOzone"] = 1  # Preserve app edits.
+    await spa.select("Follow schedule")
+    assert spa.writes[-1][day] is True
+    assert spa.settings == {**before, "PeakOzone": 1}
+
+
+async def test_weekday_timer_extends_past_midnight_and_reloads(hass, spa):
+    spa.settings.update(dict.fromkeys(native_protocol.ECONOMY_DAYS, True))
+    before = spa.settings.copy()
+    # Pick the next Sunday at 22:00 local time, even when UTC is already Monday.
+    local = dt_util.as_local(dt_util.utcnow())
+    sunday = local + timedelta(days=7 + 6 - local.weekday())
+    start = dt_util.as_utc(sunday.replace(hour=22, minute=0, second=0, microsecond=0))
+    with patch.object(dt_util, "utcnow", return_value=start):
+        await spa.select("2 hours")
+        assert spa.writes == [{"Sun": False}]  # End exactly at midnight
+        await spa.select("4 hours")
+        assert spa.writes[-1] == {"Mon": False}
+    await hass.config_entries.async_reload(spa.entry.entry_id)
+    await hass.async_block_till_done()
+    await spa.advance(start + timedelta(hours=4))
+    assert spa.writes[-1] == {"Sun": True, "Mon": True}
+    assert spa.settings == before
+
+
+async def test_weekday_pause_does_not_reenable_unscheduled_days(hass, spa):
+    spa.settings.update(dict.fromkeys(native_protocol.ECONOMY_DAYS, False))
+    # Toronto local Thursday night to Friday morning, only Friday scheduled.
+    await hass.config.async_set_time_zone("America/Toronto")
+    start = datetime(2030, 1, 4, 4, tzinfo=UTC)
+    spa.settings["Fri"] = True
+    with patch.object(dt_util, "utcnow", return_value=start):
+        await spa.select("2 hours")
+    assert spa.writes == [{"Fri": False}]
+    await spa.select("Follow schedule")
+    assert spa.settings["Thu"] is False
+    assert spa.settings["Fri"] is True
+
+
+async def test_equipment_fallback_covers_filter_and_ozone(hass, spa):
+    spa.settings.update({
+        "PeakHeater": 1, "MidPeakHeater": 1, "PeakFilter": 0, "MidPeakFilter": 0,
+        "PeakOzone": 0, "MidPeakOzone": 0,
+    })
+    before = spa.settings.copy()
+    await spa.select("1 hour")
+    assert spa.writes == [{"PeakFilter": 1, "MidPeakFilter": 1, "PeakOzone": 1, "MidPeakOzone": 1}]
+    assert hass.states.get("binary_sensor.tub_economy_mode").state == "on"
+    await spa.select("Follow schedule")
+    assert spa.settings == before
+
+
+async def test_restore_waits_for_missing_flag(hass, spa):
+    spa.settings.update({"PeakFilter": 0, "PeakOzone": 0})
+    await spa.select("2 hours")
+    assert spa.writes[-1] == {"PeakHeater": 1, "MidPeakHeater": 1, "PeakFilter": 1, "PeakOzone": 1}
+    spa.settings.pop("PeakFilter")
+    until = datetime.fromisoformat(hass.states.get(HEAT).attributes["ends_at"])
+    await spa.advance(until)
+    assert hass.states.get(HEAT).attributes["restore_pending"]
+    assert spa.writes[-1] == {"PeakHeater": 0, "MidPeakHeater": 0, "PeakOzone": 0}
+    spa.settings["PeakFilter"] = 1
+    await spa.advance(until + timedelta(minutes=1))
+    assert spa.writes[-1] == {"PeakFilter": 0}
+    assert hass.states.get(HEAT).state == "Follow schedule"
+
+
+async def test_two_hours_from_11_pm_restore_at_1_am(hass, spa):
+    """Both nights scheduled, with an app edit to unrelated settings at midnight."""
+    await hass.config.async_set_time_zone("America/Toronto")
+    start = datetime(2030, 1, 4, 4, tzinfo=UTC)  # Thursday 23:00 local
+    spa.settings.update(dict.fromkeys(native_protocol.ECONOMY_DAYS, True))
+    with patch.object(dt_util, "utcnow", return_value=start):
+        await spa.select("2 hours")
+    assert spa.writes == [{"Thu": False, "Fri": False}]
+    await spa.advance(start + timedelta(hours=1))
+    assert hass.states.get(HEAT).state == "2 hours"
+    spa.settings.update({"Sat": False, "PeakFilter": 1, "EndMode2": 40, "TSP": 98})
+    spa.publish()
+    await spa.advance(start + timedelta(hours=2))
+    assert spa.writes == [{"Thu": False, "Fri": False}, {"Thu": True, "Fri": True}]
+    assert spa.settings["Sat"] is False
+    assert spa.settings["PeakFilter"] == 1
+    assert spa.settings["EndMode2"] == 40
+    assert spa.settings["TSP"] == 98
+    assert hass.states.get(HEAT).state == "Follow schedule"
+
+
+async def test_app_takes_over_one_day_across_reload_and_extension(hass, spa):
+    await hass.config.async_set_time_zone("America/Toronto")
+    start = datetime(2030, 1, 4, 4, tzinfo=UTC)
+    spa.settings.update(dict.fromkeys(native_protocol.ECONOMY_DAYS, True))
+    with patch.object(dt_util, "utcnow", return_value=start):
+        await spa.select("2 hours")
+    # The app re-enables Friday. Extending the override must leave Friday alone.
+    spa.settings["Fri"] = True
+    spa.publish()
+    await hass.async_block_till_done()
+    await hass.config_entries.async_reload(spa.entry.entry_id)
+    await hass.async_block_till_done()
+    with patch.object(dt_util, "utcnow", return_value=start):
+        await spa.select("3 hours")
+    assert spa.writes == [{"Thu": False, "Fri": False}]
+    # The user disables Friday themselves. We must not undo their decision.
+    spa.settings["Fri"] = False
+    spa.publish()
+    await spa.select("Follow schedule")
+    assert spa.writes[-1] == {"Thu": True}
+    assert spa.settings["Fri"] is False
+
+
+async def test_app_undo_ends_override(hass, spa):
+    await hass.config.async_set_time_zone("America/Toronto")
+    start = datetime(2030, 1, 4, 18, tzinfo=UTC)  # Friday afternoon
+    spa.settings.update(dict.fromkeys(native_protocol.ECONOMY_DAYS, True))
+    with patch.object(dt_util, "utcnow", return_value=start):
+        await spa.select("2 hours")
+    spa.settings["Fri"] = True
+    spa.publish()
+    assert hass.states.get(HEAT).state == "Follow schedule"
+    spa.settings["Fri"] = False
+    spa.publish()
+    await spa.advance(start + timedelta(hours=3))
+    assert spa.writes == [{"Fri": False}]
+
+
+async def test_app_owns_changed_equipment_permission(hass, spa):
+    spa.settings["PeakOzone"] = 0
+    await spa.select("2 hours")
+    spa.settings["PeakOzone"] = 0
+    spa.publish()
+    spa.settings["PeakOzone"] = 1
+    spa.publish()
+    await spa.select("Follow schedule")
+    assert spa.writes[-1] == {"PeakHeater": 0, "MidPeakHeater": 0}
+    assert spa.settings["PeakOzone"] == 1

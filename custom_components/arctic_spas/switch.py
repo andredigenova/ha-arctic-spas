@@ -210,13 +210,13 @@ class ArcticSpaEconomyHeater(CoordinatorEntity[ArcticSpaCoordinator], SwitchEnti
         return (
             super().available
             and bool((self.coordinator.data or {}).get("connected"))
-            and self._economy.heaters is not None
+            and self._economy.settings is not None
             and self._economy.until is None
         )
 
     @property
     def is_on(self) -> bool | None:
-        return (self._economy.heaters or {}).get(self._key)
+        return (self._economy.settings or {}).get(self._key)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._economy.async_set_heater(self._key, True)

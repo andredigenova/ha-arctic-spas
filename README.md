@@ -17,7 +17,7 @@ A HACS-compatible Home Assistant integration for [Arctic Spas](https://www.arcti
 | **Binary Sensor** | Connected, Problem, Exhaust fan, Economy mode, SpaBoy Connected, SpaBoy Chlorine Production | Problem = any active error code (diagnostic) |
 | **Sensor** | Water temp, setpoint, pH, ORP, SpaBoy Generation State, filter status, heater state, power consumption, error codes | pH and ORP appear when the spa reports them |
 | **Switch** | Lights, Filter suspension, Pumps 2–5, Blowers 1–2, SDS, YESS, Fogger, Peak heating, Mid-peak heating | Heating permissions are Direct-only |
-| **Select** | Pump 1 speed, SpaBoy CL range, Heat now | Heat now temporarily overrides economy heating in Direct mode |
+| **Select** | Pump 1 speed, SpaBoy CL range, Heat now | Heat now temporarily pauses the economy schedule in Direct mode |
 | **Button** | Filter boost, SpaBoy boost, Easy Mode | |
 | **Number** | Filter frequency, Filter duration | Schedule configuration |
 
@@ -94,11 +94,15 @@ A DHCP reservation is recommended for Direct mode so the spa's IP doesn't change
 
 Open the spa device in Home Assistant and choose **Heat now → 2 hours** to let the spa heat to your usual target during economy hours. You can choose 1, 2, 3, 4 or 6 hours. Choosing a duration again starts a new timer from now. Select **Follow schedule** to end it early.
 
-Home Assistant temporarily allows heating during peak and mid-peak periods. The thermostat still decides when to run the heater. The target temperature, weekdays, times, filtration and ozone settings stay unchanged. **Economy Mode** still displays the spa's own status. Check **Heater 1 State** to see whether the heater is running.
+**Heat now** temporarily unchecks the scheduled weekdays covered by the timer, just like the app. This allows normal heating, filtration and ozone operation. The spa decides when to run each cycle. Filtration can still show **Suspended** and ozone requires installed hardware and a configured cycle. Your target temperature, time slots and cycle settings stay unchanged.
+
+- **Across midnight** — Starting at 11 p.m. for two hours runs until 1 a.m. Home Assistant pauses both days at the start if both are scheduled. A timer ending exactly at midnight leaves tomorrow alone. Use the same time zone for Home Assistant and the spa.
+- **App edits** — Home Assistant restores only the flags it changed. If it sees you change one of those flags, it leaves that flag alone for the rest of the override. If you undo every change, the timer ends. The spa cannot distinguish saving the same value from making no change. Changes made and reversed between reports can also go undetected. To keep a paused day unchecked permanently, choose **Follow schedule** first, then edit the day in the app.
+- **Flashing Econ** — Pausing the weekday cleared the topside indicator on YOC 3.2.14. If the spa doesn't report all seven days, the integration instead enables the available peak and mid-peak permissions for heating, filtration and ozone. In this case **Econ** can keep flashing and **Economy Mode** can stay on. Check **Heater 1 State** and **Filter Status** for actual activity.
 
 For lasting changes, use **Peak heating** and **Mid-peak heating** under **Configuration**. On allows normal heating during that period. These switches are unavailable during an override. All three controls appear when a Direct connection reports both heater settings.
 
-Home Assistant saves the original permissions locally and verifies changes with the spa. The **Heat now** attribute `ends_at` shows the deadline. If Home Assistant or the tub is offline at that time, the permissions can remain enabled until Home Assistant reconnects. It restores overdue settings on startup and retries failed restores every minute (`restore_pending`). Choose **Follow schedule** before disabling or removing the integration.
+Home Assistant saves the original settings locally and verifies changes with the spa. The **Heat now** attribute `ends_at` shows the deadline. If Home Assistant or the tub is offline at that time, the override can remain in effect until Home Assistant reconnects. It restores overdue settings on startup and retries failed restores every minute (`restore_pending`). Choose **Follow schedule** before disabling or removing the integration.
 
 ## SpaBoy diagnostics
 
@@ -196,7 +200,7 @@ segments:
 - On YOC 3.2.14 and newer, the spa accepts the WebSocket upgrade but immediately closes it with code `1008` ("local screen only") for any client other than its own touchscreen. This is expected and handled automatically
 - Local MQTT bridge (YOC 3.2.14 and newer): anonymous, plaintext broker at `<spa-ip>:1883` (no TLS or authentication). The integration subscribes to `/local/lpc` for the same telemetry messages the WebSocket carries, and publishes `{"query": 0}` and commands to `/local/websocket`
 - If a spa already stored as WebSocket starts rejecting the connection with "local screen only" (for example after a firmware update), the integration switches to the MQTT bridge, saves the change and retries
-- Commands use the same JSON as the WebSocket on either transport. Lights and the `PeakHeater` and `MidPeakHeater` settings have been verified over local MQTT. The integration writes only the heater permissions that need changing and checks the `sett` reply
+- Commands use the same JSON as the WebSocket on either transport. Lights, weekday scheduling and the `PeakHeater` and `MidPeakHeater` settings have been verified over local MQTT. The integration writes only the economy flags that need changing and checks the `sett` reply
 - On connect, sends `{"query": 0}` to trigger a full state dump; the spa then pushes `live` updates as values change
 - Commands are JSON sent on the same connection (e.g. `{"P1next": 1}`, `{"setTSP": 102}`)
 - `{"P1next": 1}` advances Pump 1 by one position in its cycle (off → low → high → off); it does not set a speed directly. Selecting a Pump 1 speed therefore sends as many pulses as needed, confirming each step from the spa's live state, and does nothing if the pump is already at that speed. The same applies in Cloud mode

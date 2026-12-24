@@ -41,17 +41,24 @@ _PUMP_STEP_TIMEOUT = 6.0
 # How often to re-read the live state while waiting for a pulse to land.
 _PUMP_POLL_INTERVAL = 0.2
 
-# Econ is a live indicator. Two separate settings allow normal thermostat
-# operation during the peak and mid-peak periods.
+# Econ is a live schedule indicator, separate from equipment permissions.
 ECONOMY_HEATERS = ("PeakHeater", "MidPeakHeater")
+ECONOMY_PERMISSIONS = (
+    *ECONOMY_HEATERS, "PeakFilter", "MidPeakFilter", "PeakOzone", "MidPeakOzone",
+)
+ECONOMY_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_ECONOMY_FIELDS = ECONOMY_PERMISSIONS + ECONOMY_DAYS
 _SETTINGS_TIMEOUT = 6.0
 
 
-def economy_heaters(settings: dict[str, Any]) -> dict[str, bool] | None:
-    """Require both permissions explicitly, including when both are off."""
+def economy_settings(settings: dict[str, Any]) -> dict[str, bool] | None:
+    """Read only reported flags, retaining support for heater-only firmware."""
     if any(settings.get(key) not in (0, 1) for key in ECONOMY_HEATERS):
         return None
-    return {key: bool(settings[key]) for key in ECONOMY_HEATERS}
+    return {
+        key: bool(settings[key]) for key in _ECONOMY_FIELDS
+        if settings.get(key) in (0, 1)
+    }
 
 
 async def _await_change(
@@ -185,28 +192,32 @@ class NativeProtocolMixin:
         await self._send_command({"setTSP": setpoint_f})
         return {}
 
-    async def read_economy_heaters(self) -> dict[str, bool]:
+    async def read_economy_settings(self) -> dict[str, bool]:
         """Get fresh settings before changing or restoring the schedule."""
         self._settings_received.clear()
         await self._send_command({"query": 0})
         try:
             await asyncio.wait_for(self._settings_received.wait(), _SETTINGS_TIMEOUT)
         except TimeoutError as err:
-            raise ArcticSpaApiError("Timed out reading economy heater settings") from err
-        heaters = economy_heaters(self._settings)
-        if heaters is None:
+            raise ArcticSpaApiError("Timed out reading economy settings") from err
+        permissions = economy_settings(self._settings)
+        if permissions is None:
             raise ArcticSpaApiError("Spa did not report both economy heater settings")
-        return heaters
+        return permissions
 
-    async def set_economy_heaters(self, changes: dict[str, bool]) -> None:
-        """Change only the requested heater permissions and verify the reply."""
+    async def set_economy_settings(self, changes: dict[str, bool]) -> None:
+        """Change only the requested economy flags and verify the reply."""
         if not changes or any(
-            key not in ECONOMY_HEATERS or not isinstance(value, bool)
+            key not in _ECONOMY_FIELDS or not isinstance(value, bool)
             for key, value in changes.items()
         ):
-            raise ArcticSpaApiError("Invalid economy heater settings")
+            raise ArcticSpaApiError("Invalid economy settings")
         self._settings_received.clear()
-        await self._send_command({key: int(value) for key, value in changes.items()})
+        # Weekdays are native JSON booleans, equipment permissions are 0/1.
+        await self._send_command({
+            key: value if key in ECONOMY_DAYS else int(value)
+            for key, value in changes.items()
+        })
         # The spa may push the new settings immediately. Also request a full
         # snapshot for firmware that only sends settings in response to a query.
         if not self._settings_received.is_set():
@@ -216,11 +227,11 @@ class NativeProtocolMixin:
                 while True:
                     await self._settings_received.wait()
                     self._settings_received.clear()
-                    heaters = economy_heaters(self._settings)
-                    if heaters and changes.items() <= heaters.items():
+                    permissions = economy_settings(self._settings)
+                    if permissions and changes.items() <= permissions.items():
                         return
         except TimeoutError as err:
-            raise ArcticSpaApiError("Spa did not confirm the economy heater change") from err
+            raise ArcticSpaApiError("Spa did not confirm the economy changes") from err
 
     async def set_lights(self, on: bool) -> dict[str, Any]:
         await self._send_command({"Linext": 1})
