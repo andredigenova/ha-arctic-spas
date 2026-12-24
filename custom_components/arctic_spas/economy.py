@@ -174,7 +174,9 @@ class EconomyControl:
         """Change a persistent setting only when the timer does not own it."""
         async with self._lock:
             if self.until is not None:
-                raise HomeAssistantError("End Heat now before changing economy settings")
+                raise HomeAssistantError(
+                    "Choose Follow schedule before changing economy settings"
+                )
             try:
                 current = await self._client.read_economy_settings()
                 if current[key] != allowed:

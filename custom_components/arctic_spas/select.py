@@ -1,4 +1,4 @@
-"""Select entities for pump speed, heating and SpaBoy."""
+"""Select entities for pump speed, economy mode and SpaBoy."""
 from __future__ import annotations
 
 import logging
@@ -17,7 +17,7 @@ from .entity_base import device_info
 
 _LOGGER = logging.getLogger(__name__)
 
-_HEAT_NOW_HOURS = {
+_DISABLE_ECONOMY_HOURS = {
     "Follow schedule": 0,
     "1 hour": 1,
     "2 hours": 2,
@@ -46,24 +46,25 @@ async def async_setup_entry(
     async_add_entities(entities)
     if economy := coordinator.economy:
         economy.async_when_supported(
-            entry, lambda: async_add_entities([ArcticSpaHeatNow(coordinator, entry, economy)])
+            entry,
+            lambda: async_add_entities([ArcticSpaDisableEconomy(coordinator, entry, economy)]),
         )
 
 
-class ArcticSpaHeatNow(CoordinatorEntity[ArcticSpaCoordinator], SelectEntity):
-    """Let the thermostat heat normally for the selected duration."""
+class ArcticSpaDisableEconomy(CoordinatorEntity[ArcticSpaCoordinator], SelectEntity):
+    """Pause the economy schedule for the selected duration."""
 
     _attr_has_entity_name = True
-    _attr_name = "Heat now"
+    _attr_name = "Disable economy"
     _attr_icon = "mdi:water-thermometer"
-    _attr_options = list(_HEAT_NOW_HOURS)
+    _attr_options = list(_DISABLE_ECONOMY_HOURS)
 
     def __init__(
         self, coordinator: ArcticSpaCoordinator, entry: ConfigEntry, economy: EconomyControl
     ) -> None:
         super().__init__(coordinator)
         self._economy = economy
-        self._attr_unique_id = f"{entry.entry_id}_heat_now"
+        self._attr_unique_id = f"{entry.entry_id}_disable_economy"
         self._attr_device_info = device_info(entry, coordinator.capabilities)
 
     @property
@@ -80,7 +81,10 @@ class ArcticSpaHeatNow(CoordinatorEntity[ArcticSpaCoordinator], SelectEntity):
             return "Follow schedule"
         if not self._economy.hours:
             return None  # Still waiting for confirmation of restoration.
-        return next(key for key, hours in _HEAT_NOW_HOURS.items() if hours == self._economy.hours)
+        return next(
+            key for key, hours in _DISABLE_ECONOMY_HOURS.items()
+            if hours == self._economy.hours
+        )
 
     @property
     def extra_state_attributes(self) -> dict:
@@ -92,7 +96,7 @@ class ArcticSpaHeatNow(CoordinatorEntity[ArcticSpaCoordinator], SelectEntity):
         }
 
     async def async_select_option(self, option: str) -> None:
-        await self._economy.async_set_hours(_HEAT_NOW_HOURS[option])
+        await self._economy.async_set_hours(_DISABLE_ECONOMY_HOURS[option])
 
 
 class ArcticSpaPump1Select(CoordinatorEntity[ArcticSpaCoordinator], SelectEntity):

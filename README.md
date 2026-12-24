@@ -17,7 +17,7 @@ A HACS-compatible Home Assistant integration for [Arctic Spas](https://www.arcti
 | **Binary Sensor** | Connected, Problem, Exhaust fan, Economy mode, SpaBoy Connected, SpaBoy Chlorine Production | Problem = any active error code (diagnostic) |
 | **Sensor** | Water temp, setpoint, pH, ORP, SpaBoy Generation State, filter status, heater state, power consumption, error codes | pH and ORP appear when the spa reports them |
 | **Switch** | Lights, Filter suspension, Pumps 2–5, Blowers 1–2, SDS, YESS, Fogger, Peak heating, Mid-peak heating | Heating permissions are Direct-only |
-| **Select** | Pump 1 speed, SpaBoy CL range, Heat now | Heat now temporarily pauses the economy schedule in Direct mode |
+| **Select** | Pump 1 speed, SpaBoy CL range, Disable economy | Temporarily pause the economy schedule in Direct mode |
 | **Button** | Filter boost, SpaBoy boost, Easy Mode | |
 | **Number** | Filter frequency, Filter duration | Schedule configuration |
 
@@ -41,7 +41,7 @@ Optional controls (Spa Boy®, SDS, YESS, fogger, blowers, pump 4/5, exhaust) are
 | Power monitoring | Yes | Yes |
 | Heater state sensors | Yes | Yes |
 | Economy / exhaust sensors | Yes | Yes |
-| Heat now and economy heating settings | Yes | — |
+| Disable economy, Peak heating and Mid-peak heating | Yes | — |
 | SpaBoy production and connection diagnostics | Yes | Yes |
 | Easy Mode button | — | Yes |
 | Filter suspension | — | Yes |
@@ -90,11 +90,13 @@ If your Cloud account has multiple spas, you'll be prompted to choose one.
 
 A DHCP reservation is recommended for Direct mode so the spa's IP doesn't change between reboots.
 
-## Heat now
+## Disable economy
 
-Open the spa device in Home Assistant and choose **Heat now → 2 hours** to let the spa heat to your usual target during economy hours. You can choose 1, 2, 3, 4 or 6 hours. Choosing a duration again starts a new timer from now. Select **Follow schedule** to end it early.
+If you used the `_heat_now` entity, update your dashboard cards and automations to use the new `_disable_economy` entity after upgrading.
 
-**Heat now** temporarily unchecks the scheduled weekdays covered by the timer, just like the app. This allows normal heating, filtration and ozone operation. The spa decides when to run each cycle. Filtration can still show **Suspended** and ozone requires installed hardware and a configured cycle. Your target temperature, time slots and cycle settings stay unchanged.
+Open the spa device in Home Assistant and choose **Disable economy → 2 hours** to let the spa heat to your usual target during economy hours. You can choose 1, 2, 3, 4 or 6 hours. Choosing a duration again starts a new timer from now. Select **Follow schedule** to end it early.
+
+**Disable economy** temporarily unchecks the scheduled weekdays covered by the timer, just like the app. This allows normal heating, filtration and ozone operation. The spa decides when to run each cycle. Filtration can still show **Suspended** and ozone requires installed hardware and a configured cycle. Your target temperature, time slots and cycle settings stay unchanged.
 
 - **Across midnight** — Starting at 11 p.m. for two hours runs until 1 a.m. Home Assistant pauses both days at the start if both are scheduled. A timer ending exactly at midnight leaves tomorrow alone. Use the same time zone for Home Assistant and the spa.
 - **App edits** — Home Assistant restores only the flags it changed. If it sees you change one of those flags, it leaves that flag alone for the rest of the override. If you undo every change, the timer ends. The spa cannot distinguish saving the same value from making no change. Changes made and reversed between reports can also go undetected. To keep a paused day unchecked permanently, choose **Follow schedule** first, then edit the day in the app.
@@ -102,7 +104,7 @@ Open the spa device in Home Assistant and choose **Heat now → 2 hours** to let
 
 For lasting changes, use **Peak heating** and **Mid-peak heating** under **Configuration**. On allows normal heating during that period. These switches are unavailable during an override. All three controls appear when a Direct connection reports both heater settings.
 
-Home Assistant saves the original settings locally and verifies changes with the spa. The **Heat now** attribute `ends_at` shows the deadline. If Home Assistant or the tub is offline at that time, the override can remain in effect until Home Assistant reconnects. It restores overdue settings on startup and retries failed restores every minute (`restore_pending`). Choose **Follow schedule** before disabling or removing the integration.
+Home Assistant saves the original settings locally and verifies changes with the spa. The **Disable economy** attribute `ends_at` shows the deadline. If Home Assistant or the tub is offline at that time, the override can remain in effect until Home Assistant reconnects. It restores overdue settings on startup and retries failed restores every minute (`restore_pending`). Choose **Follow schedule** before disabling or removing the integration.
 
 ## SpaBoy diagnostics
 
@@ -120,26 +122,26 @@ The connection statistics reset when the integration loads. Loss of the Home Ass
 
 ### One-tap heating
 
-Tap this [button card](https://www.home-assistant.io/dashboards/button/) to allow two hours of heating. Hold it to return to the schedule. Replace the example entity ID throughout with your **Heat now** entity.
+Tap this [button card](https://www.home-assistant.io/dashboards/button/) to disable economy mode for two hours. Hold it to return to the schedule. Replace the example entity ID throughout with your **Disable economy** entity.
 
 ```yaml
 type: button
-entity: select.arctic_spa_direct_heat_now
-name: Heat now for 2 hours
+entity: select.arctic_spa_direct_disable_economy
+name: Disable economy for 2 hours
 icon: mdi:water-thermometer
 show_state: true
 tap_action:
   action: perform-action
   perform_action: select.select_option
   target:
-    entity_id: select.arctic_spa_direct_heat_now
+    entity_id: select.arctic_spa_direct_disable_economy
   data:
     option: "2 hours"
 hold_action:
   action: perform-action
   perform_action: select.select_option
   target:
-    entity_id: select.arctic_spa_direct_heat_now
+    entity_id: select.arctic_spa_direct_disable_economy
   data:
     option: "Follow schedule"
 ```

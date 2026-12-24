@@ -15,7 +15,7 @@ from custom_components.arctic_spas.const import (
 from custom_components.arctic_spas.local_mqtt_client import ArcticSpaLocalMqttClient
 from custom_components.arctic_spas.websocket_client import ArcticSpaWebSocketClient
 
-HEAT = "select.tub_heat_now"
+OVERRIDE = "select.tub_disable_economy"
 PEAK = "switch.tub_peak_heating"
 MID = "switch.tub_mid_peak_heating"
 
@@ -35,7 +35,7 @@ class Spa:
 
     async def select(self, option):
         await self.hass.services.async_call(
-            "select", "select_option", {"entity_id": HEAT, "option": option}, blocking=True
+            "select", "select_option", {"entity_id": OVERRIDE, "option": option}, blocking=True
         )
         await self.hass.async_block_till_done()
 
@@ -84,11 +84,12 @@ async def spa(hass, enable_custom_integrations, request):
 
 
 @pytest.mark.parametrize("spa", [LocalTransport.MQTT, LocalTransport.WS], indirect=True)
-async def test_heat_and_expire(hass, spa):
+async def test_disable_economy_and_expire(hass, spa):
     before = spa.settings.copy()
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).attributes["friendly_name"] == "Tub Disable economy"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
     await spa.select("2 hours")
-    active = hass.states.get(HEAT)
+    active = hass.states.get(OVERRIDE)
     assert active.state == "2 hours"
     assert hass.states.get(PEAK).state == hass.states.get(MID).state == "unavailable"
     assert hass.states.get("binary_sensor.tub_economy_mode").state == "on"
@@ -99,7 +100,7 @@ async def test_heat_and_expire(hass, spa):
     await spa.advance(until)
     assert spa.writes[-1] == {"PeakHeater": 0, "MidPeakHeater": 0}
     assert spa.settings == before
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
     assert hass.states.get(PEAK).state == hass.states.get(MID).state == "off"
 
 
@@ -109,11 +110,11 @@ async def test_extend_reload_and_follow_schedule(hass, spa):
     await spa.select("1 hour")
     await spa.select("4 hours")
     assert spa.writes == [{"MidPeakHeater": 1}]
-    ends = hass.states.get(HEAT).attributes["ends_at"]
+    ends = hass.states.get(OVERRIDE).attributes["ends_at"]
     await hass.config_entries.async_reload(spa.entry.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get(HEAT).state == "4 hours"
-    assert hass.states.get(HEAT).attributes["ends_at"] == ends
+    assert hass.states.get(OVERRIDE).state == "4 hours"
+    assert hass.states.get(OVERRIDE).attributes["ends_at"] == ends
     await spa.advance(dt_util.utcnow() + timedelta(hours=2))
     assert len(spa.writes) == 1
     spa.settings.update({"Mon": False, "TSP": 99, "PeakHeater": 0})
@@ -126,14 +127,14 @@ async def test_extend_reload_and_follow_schedule(hass, spa):
 
 async def test_expiry_retries_after_failed_restore(hass, spa):
     await spa.select("1 hour")
-    until = datetime.fromisoformat(hass.states.get(HEAT).attributes["ends_at"])
+    until = datetime.fromisoformat(hass.states.get(OVERRIDE).attributes["ends_at"])
     spa.offline = True
     await spa.advance(until)
-    assert hass.states.get(HEAT).attributes["restore_pending"] is True
+    assert hass.states.get(OVERRIDE).attributes["restore_pending"] is True
     spa.offline = False
     await spa.advance(until + timedelta(minutes=1))
     assert spa.writes[-1] == {"PeakHeater": 0, "MidPeakHeater": 0}
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
 
 
 async def test_overdue_on_reload(hass, spa, hass_storage):
@@ -162,10 +163,10 @@ async def test_missing_or_invalid_permission(hass, spa):
     assert spa.writes == []
     spa.settings["MidPeakHeater"] = "0"
     spa.publish()
-    assert hass.states.get(HEAT).state == "unavailable"
+    assert hass.states.get(OVERRIDE).state == "unavailable"
     spa.settings["MidPeakHeater"] = 0
     spa.publish()
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
 
 
 async def test_unconfirmed_write(hass, spa, monkeypatch):
@@ -174,7 +175,7 @@ async def test_unconfirmed_write(hass, spa, monkeypatch):
     with pytest.raises(HomeAssistantError, match="did not confirm"):
         await spa.select("1 hour")
     await spa.advance(dt_util.utcnow() + timedelta(seconds=2))
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
     assert spa.writes == [{"PeakHeater": 1, "MidPeakHeater": 1}]
 
 
@@ -182,11 +183,11 @@ async def test_discover_late_settings(hass, spa):
     spa.settings = {}
     await hass.config_entries.async_reload(spa.entry.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get(HEAT) is None or hass.states.get(HEAT).state == "unavailable"
+    assert hass.states.get(OVERRIDE) is None or hass.states.get(OVERRIDE).state == "unavailable"
     spa.settings.update({"PeakHeater": 1, "MidPeakHeater": 0})
     spa.publish()
     await hass.async_block_till_done()
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
     assert hass.states.get(MID).state == "off"
 
 
@@ -211,7 +212,7 @@ async def test_lost_reply_after_write_rolls_back(hass, spa):
         await spa.select("1 hour")
     await spa.advance(dt_util.utcnow() + timedelta(seconds=1))
     assert spa.writes == [{"PeakHeater": 0, "MidPeakHeater": 0}]
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
 
 
 async def test_storage_failure_prevents_override(hass, spa):
@@ -220,7 +221,7 @@ async def test_storage_failure_prevents_override(hass, spa):
         with pytest.raises(HomeAssistantError, match="Could not save"):
             await spa.select("1 hour")
     assert not spa.writes
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
 
 
 async def test_heating_already_allowed(hass, spa):
@@ -228,7 +229,7 @@ async def test_heating_already_allowed(hass, spa):
     with pytest.raises(HomeAssistantError, match="already allowed"):
         await spa.select("1 hour")
     assert not spa.writes
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
 
 
 async def test_weekday_override_leaves_equipment_settings_intact(hass, spa):
@@ -304,14 +305,14 @@ async def test_restore_waits_for_missing_flag(hass, spa):
     await spa.select("2 hours")
     assert spa.writes[-1] == {"PeakHeater": 1, "MidPeakHeater": 1, "PeakFilter": 1, "PeakOzone": 1}
     spa.settings.pop("PeakFilter")
-    until = datetime.fromisoformat(hass.states.get(HEAT).attributes["ends_at"])
+    until = datetime.fromisoformat(hass.states.get(OVERRIDE).attributes["ends_at"])
     await spa.advance(until)
-    assert hass.states.get(HEAT).attributes["restore_pending"]
+    assert hass.states.get(OVERRIDE).attributes["restore_pending"]
     assert spa.writes[-1] == {"PeakHeater": 0, "MidPeakHeater": 0, "PeakOzone": 0}
     spa.settings["PeakFilter"] = 1
     await spa.advance(until + timedelta(minutes=1))
     assert spa.writes[-1] == {"PeakFilter": 0}
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
 
 
 async def test_two_hours_from_11_pm_restore_at_1_am(hass, spa):
@@ -323,7 +324,7 @@ async def test_two_hours_from_11_pm_restore_at_1_am(hass, spa):
         await spa.select("2 hours")
     assert spa.writes == [{"Thu": False, "Fri": False}]
     await spa.advance(start + timedelta(hours=1))
-    assert hass.states.get(HEAT).state == "2 hours"
+    assert hass.states.get(OVERRIDE).state == "2 hours"
     spa.settings.update({"Sat": False, "PeakFilter": 1, "EndMode2": 40, "TSP": 98})
     spa.publish()
     await spa.advance(start + timedelta(hours=2))
@@ -332,7 +333,7 @@ async def test_two_hours_from_11_pm_restore_at_1_am(hass, spa):
     assert spa.settings["PeakFilter"] == 1
     assert spa.settings["EndMode2"] == 40
     assert spa.settings["TSP"] == 98
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
 
 
 async def test_app_takes_over_one_day_across_reload_and_extension(hass, spa):
@@ -366,7 +367,7 @@ async def test_app_undo_ends_override(hass, spa):
         await spa.select("2 hours")
     spa.settings["Fri"] = True
     spa.publish()
-    assert hass.states.get(HEAT).state == "Follow schedule"
+    assert hass.states.get(OVERRIDE).state == "Follow schedule"
     spa.settings["Fri"] = False
     spa.publish()
     await spa.advance(start + timedelta(hours=3))
