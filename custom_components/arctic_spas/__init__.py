@@ -27,6 +27,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import ArcticSpaCoordinator
+from .economy import EconomyControl
 from .spa_data import resolve_native_capabilities
 
 _LOGGER = logging.getLogger(__name__)
@@ -140,6 +141,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.capabilities = resolve_native_capabilities(
             client.get_settings(),
         )
+        coordinator.economy = EconomyControl(coordinator, client, entry)
+        entry.async_on_unload(coordinator.economy.async_stop)
+        await coordinator.economy.async_start()
         _LOGGER.debug(
             "Direct capabilities resolved (transport %s, LPC %s, YOC %s)",
             transport,

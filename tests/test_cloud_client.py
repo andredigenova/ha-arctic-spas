@@ -465,3 +465,14 @@ async def test_set_pump2_two_speed_toggle(
 
     assert pulses == [{"P2next": 1}] * expected_pulses
     assert client._state["pump2"] == "high"
+
+
+def test_spaboy_diagnostic_topics(client):
+    client._dispatch(f"{client._topic_base}/sett", '{"SBConnected":true,"SBFWVer":"1.0.36"}')
+    client._dispatch(f"{client._topic_base}/live", '{"sbSM":9,"sbProducing":true}')
+    client._dispatch(f"{client._topic_base}/error", '{"ERR11":false}')
+    assert client._state["spaboy_connected"] is True
+    assert client._state["spaboy_firmware"] == "1.0.36"
+    assert client._state["spaboy_producing"] is True
+    assert client._state["spaboy_generation_state"] == "manual_generate"
+    assert client._state["spaboy_communication_error"] is False

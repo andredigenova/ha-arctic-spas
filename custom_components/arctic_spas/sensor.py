@@ -22,7 +22,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import ArcticSpaCoordinator
 from .entity_base import device_info
-from .spa_data import SpaCapabilities
+from .spa_data import SPABOY_GENERATION_STATES, SpaCapabilities
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -62,6 +62,15 @@ CHEMISTRY_SENSORS: tuple[ArcticSpaSensorDescription, ...] = (
         name="ORP Status",
         device_class=SensorDeviceClass.ENUM,
         options=["low", "caution_low", "ok", "caution_high", "high"],
+    ),
+    ArcticSpaSensorDescription(
+        key="spaboy_generation_state",
+        name="SpaBoy Generation State",
+        translation_key="spaboy_generation_state",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(SPABOY_GENERATION_STATES.values()),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:flask-outline",
     ),
 )
 
@@ -283,6 +292,20 @@ class ArcticSpaSensor(CoordinatorEntity[ArcticSpaCoordinator], SensorEntity):
         self.entity_description = description
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = device_info(entry, coordinator.capabilities)
+
+    @property
+    def available(self) -> bool:
+        if self.entity_description.key == "spaboy_generation_state":
+            data = self.coordinator.data or {}
+            if data.get("connected") is False or data.get("spaboy_connected") is False:
+                return False
+        return super().available
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        if self.entity_description.key == "spaboy_generation_state":
+            return {"state_code": (self.coordinator.data or {}).get("spaboy_generation_code")}
+        return None
 
     @property
     def native_value(self) -> Any:

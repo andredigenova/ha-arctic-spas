@@ -1,8 +1,8 @@
 # Arctic Spas — Home Assistant Integration
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=jkol&repository=ha-arctic-spas&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=andredigenova&repository=ha-arctic-spas&category=integration)
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-[![GitHub Release](https://img.shields.io/github/v/release/jkol/ha-arctic-spas)](https://github.com/jkol/ha-arctic-spas/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/andredigenova/ha-arctic-spas)](https://github.com/andredigenova/ha-arctic-spas/releases)
 [![License](https://img.shields.io/github/license/jkol/ha-arctic-spas.svg)](https://github.com/jkol/ha-arctic-spas/blob/main/LICENSE)
 [![HACS Validation](https://github.com/jkol/ha-arctic-spas/actions/workflows/validate.yml/badge.svg)](https://github.com/jkol/ha-arctic-spas/actions/workflows/validate.yml)
 [![hassfest](https://github.com/jkol/ha-arctic-spas/actions/workflows/hassfest.yml/badge.svg)](https://github.com/jkol/ha-arctic-spas/actions/workflows/hassfest.yml)
@@ -14,10 +14,10 @@ A HACS-compatible Home Assistant integration for [Arctic Spas](https://www.arcti
 | Platform | Entities | Notes |
 |---|---|---|
 | **Climate** | Water temperature control | Set target temp; current temp display |
-| **Binary Sensor** | Connected, Problem, Exhaust fan, Economy mode | Problem = any active error code (diagnostic) |
-| **Sensor** | Water temp, setpoint, pH, ORP (chlorine), filter status, heater state, power consumption, error codes | pH and ORP appear when the spa reports them |
-| **Switch** | Lights, Filter suspension, Pumps 2–5, Blowers 1–2, SDS, YESS, Fogger | Optional hardware only shown if present |
-| **Select** | Pump 1 speed, SpaBoy CL range | off / low / high |
+| **Binary Sensor** | Connected, Problem, Exhaust fan, Economy mode, SpaBoy Connected, SpaBoy Chlorine Production | Problem = any active error code (diagnostic) |
+| **Sensor** | Water temp, setpoint, pH, ORP, SpaBoy Generation State, filter status, heater state, power consumption, error codes | pH and ORP appear when the spa reports them |
+| **Switch** | Lights, Filter suspension, Pumps 2–5, Blowers 1–2, SDS, YESS, Fogger, Peak heating, Mid-peak heating | Heating permissions are Direct-only |
+| **Select** | Pump 1 speed, SpaBoy CL range, Heat now | Heat now temporarily overrides economy heating in Direct mode |
 | **Button** | Filter boost, SpaBoy boost, Easy Mode | |
 | **Number** | Filter frequency, Filter duration | Schedule configuration |
 
@@ -41,6 +41,8 @@ Optional controls (Spa Boy®, SDS, YESS, fogger, blowers, pump 4/5, exhaust) are
 | Power monitoring | Yes | Yes |
 | Heater state sensors | Yes | Yes |
 | Economy / exhaust sensors | Yes | Yes |
+| Heat now and economy heating settings | Yes | — |
+| SpaBoy production and connection diagnostics | Yes | Yes |
 | Easy Mode button | — | Yes |
 | Filter suspension | — | Yes |
 | SpaBoy pH/ORP | Yes | Yes |
@@ -68,7 +70,7 @@ Authenticates with the My Arctic Spa dealer portal (`dealer.myarcticspa.com`) us
 ### Via HACS (recommended)
 
 1. In HACS, click the three-dot menu → **Custom repositories**
-2. Add `https://github.com/jkol/ha-arctic-spas` with category **Integration**
+2. Add `https://github.com/andredigenova/ha-arctic-spas` with category **Integration** to get this fork's releases
 3. Find "Arctic Spas" in the HACS store and install it
 4. Restart Home Assistant
 
@@ -88,7 +90,57 @@ If your Cloud account has multiple spas, you'll be prompted to choose one.
 
 A DHCP reservation is recommended for Direct mode so the spa's IP doesn't change between reboots.
 
+## Heat now
+
+Open the spa device in Home Assistant and choose **Heat now → 2 hours** to let the spa heat to your usual target during economy hours. You can choose 1, 2, 3, 4 or 6 hours. Choosing a duration again starts a new timer from now. Select **Follow schedule** to end it early.
+
+Home Assistant temporarily allows heating during peak and mid-peak periods. The thermostat still decides when to run the heater. The target temperature, weekdays, times, filtration and ozone settings stay unchanged. **Economy Mode** still displays the spa's own status. Check **Heater 1 State** to see whether the heater is running.
+
+For lasting changes, use **Peak heating** and **Mid-peak heating** under **Configuration**. On allows normal heating during that period. These switches are unavailable during an override. All three controls appear when a Direct connection reports both heater settings.
+
+Home Assistant saves the original permissions locally and verifies changes with the spa. The **Heat now** attribute `ends_at` shows the deadline. If Home Assistant or the tub is offline at that time, the permissions can remain enabled until Home Assistant reconnects. It restores overdue settings on startup and retries failed restores every minute (`restore_pending`). Choose **Follow schedule** before disabling or removing the integration.
+
+## SpaBoy diagnostics
+
+Open the spa device's **Diagnostics** section to check the following readings.
+
+| Entity | What it tells you |
+|---|---|
+| **SpaBoy Chlorine Production** | Whether the cell is producing chlorine now. Attributes include boost activity, electrode voltage (mV) and both electrode currents (mA). |
+| **SpaBoy Generation State** | The controller stage, such as automatic waiting, generating, suspended or boosted. The `state_code` attribute preserves the raw value for unrecognized stages. |
+| **SpaBoy Connected** | Whether the controller can communicate with the Spa Boy module. Attributes include firmware, raw status, communication error, observed disconnect count and the last disconnect and reconnect times. |
+
+The connection statistics reset when the integration loads. Loss of the Home Assistant link to the tub makes these diagnostics unavailable and does not count as a Spa Boy disconnect. Production and generation state are also unavailable while the module is disconnected.
+
 ## Dashboard
+
+### One-tap heating
+
+Tap this [button card](https://www.home-assistant.io/dashboards/button/) to allow two hours of heating. Hold it to return to the schedule. Replace the example entity ID throughout with your **Heat now** entity.
+
+```yaml
+type: button
+entity: select.arctic_spa_direct_heat_now
+name: Heat now for 2 hours
+icon: mdi:water-thermometer
+show_state: true
+tap_action:
+  action: perform-action
+  perform_action: select.select_option
+  target:
+    entity_id: select.arctic_spa_direct_heat_now
+  data:
+    option: "2 hours"
+hold_action:
+  action: perform-action
+  perform_action: select.select_option
+  target:
+    entity_id: select.arctic_spa_direct_heat_now
+  data:
+    option: "Follow schedule"
+```
+
+### Water chemistry
 
 The water chemistry sensors work well as gauge cards.
 
@@ -144,7 +196,7 @@ segments:
 - On YOC 3.2.14 and newer, the spa accepts the WebSocket upgrade but immediately closes it with code `1008` ("local screen only") for any client other than its own touchscreen. This is expected and handled automatically
 - Local MQTT bridge (YOC 3.2.14 and newer): anonymous, plaintext broker at `<spa-ip>:1883` (no TLS or authentication). The integration subscribes to `/local/lpc` for the same telemetry messages the WebSocket carries, and publishes `{"query": 0}` and commands to `/local/websocket`
 - If a spa already stored as WebSocket starts rejecting the connection with "local screen only" (for example after a firmware update), the integration switches to the MQTT bridge, saves the change and retries
-- Commands use the same JSON as the WebSocket on either transport. Over the MQTT bridge, command delivery has so far been verified for lights only
+- Commands use the same JSON as the WebSocket on either transport. Lights and the `PeakHeater` and `MidPeakHeater` settings have been verified over local MQTT. The integration writes only the heater permissions that need changing and checks the `sett` reply
 - On connect, sends `{"query": 0}` to trigger a full state dump; the spa then pushes `live` updates as values change
 - Commands are JSON sent on the same connection (e.g. `{"P1next": 1}`, `{"setTSP": 102}`)
 - `{"P1next": 1}` advances Pump 1 by one position in its cycle (off → low → high → off); it does not set a speed directly. Selecting a Pump 1 speed therefore sends as many pulses as needed, confirming each step from the spa's live state, and does nothing if the pump is already at that speed. The same applies in Cloud mode

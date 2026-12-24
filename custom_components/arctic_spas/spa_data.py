@@ -11,7 +11,7 @@ Canonical state dict key reference:
   heater_outlet_temp_f, economy, fogger, sds, yess, ph, orp, ph_status,
   orp_status, filtration_frequency, filtration_duration, spaboy_orp_high,
   spaboy_orp_low, spaboy_ph_high, spaboy_ph_low, errors, connected,
-  data_timestamp
+  spaboy_connected, spaboy_producing, spaboy_generation_state, data_timestamp
 """
 from __future__ import annotations
 
@@ -51,6 +51,13 @@ NATIVE_LIVE_KEY_MAP: dict[str, str] = {
     "Fogger": "fogger",
     "SDS": "sds",
     "Yess": "yess",
+    "sbStat": "spaboy_status",
+    "sbVout": "spaboy_voltage_mv",
+    "sbI1": "spaboy_current_1_ma",
+    "sbI2": "spaboy_current_2_ma",
+    "sbBoost": "spaboy_boost",
+    "sbProducing": "spaboy_producing",
+    "sbSM": "spaboy_generation_code",
 }
 
 PUMP_STATUS_MAP: dict[int, str] = {0: "off", 1: "low", 2: "high"}
@@ -63,6 +70,16 @@ HEATER_STATUS_MAP: dict[int, str] = {
 }
 SPABOY_COLOR_MAP: dict[int, str] = {
     0: "low", 1: "caution_low", 2: "ok", 3: "caution_high", 4: "high",
+}
+
+# YOC sbSM values from the Arctic Spas portal. The separate sbProducing
+# flag is the authority for actual chlorine production, including boost.
+SPABOY_GENERATION_STATES = {
+    0: "idle", 1: "startup", 2: "startup_response",
+    3: "auto_wait", 4: "auto_start", 5: "auto_start_response", 6: "auto_generate",
+    7: "manual_start", 8: "manual_start_response", 9: "manual_generate",
+    10: "manual_wait", 11: "suspend_response", 12: "suspended",
+    13: "boost_response", 14: "boosted",
 }
 
 # Error labels from the Customer Portal source (arcticLabels.enums.ts).
@@ -84,6 +101,25 @@ ERROR_LABELS: dict[int, str] = {
 
 
 # ── Native format normalisers ────────────────────────────────────────────────
+
+
+def _flag(value: Any) -> bool | None:
+    """Retain unknown status when a diagnostic flag has no valid reading."""
+    return bool(value) if value in (0, 1) else None
+
+
+def _spaboy_connection(payload: dict[str, Any], state: dict[str, Any]) -> None:
+    """The controller reports the module link in both live and settings."""
+    if "SBConnected" not in payload:
+        return
+    state["spaboy_connected"] = _flag(payload["SBConnected"])
+    if not state["spaboy_connected"]:
+        # A reconnect must not bring back the last production state.
+        for key in (
+            "spaboy_producing", "spaboy_generation_state", "spaboy_generation_code",
+            "spaboy_boost", "spaboy_current_1_ma", "spaboy_current_2_ma", "spaboy_voltage_mv",
+        ):
+            state[key] = None
 
 
 def normalise_native_live(payload: dict[str, Any]) -> dict[str, Any]:
@@ -122,6 +158,12 @@ def normalise_native_live(payload: dict[str, Any]) -> dict[str, Any]:
             value = bool(value)
         elif canonical_key in ("blower1", "blower2"):
             value = int(bool(value))
+        elif canonical_key in ("spaboy_producing", "spaboy_boost"):
+            value = _flag(value)
+        elif canonical_key == "spaboy_generation_code":
+            result["spaboy_generation_state"] = (
+                SPABOY_GENERATION_STATES.get(value) if isinstance(value, int) else None
+            )
 
         result[canonical_key] = value
 
@@ -148,11 +190,16 @@ def normalise_native_live(payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("sbORPind") is not None:
         result["orp_status"] = SPABOY_COLOR_MAP.get(payload["sbORPind"], "ok")
 
+    _spaboy_connection(payload, result)
+
     return result
 
 
 def normalise_native_sett(payload: dict[str, Any], existing: dict[str, Any]) -> None:
     """Merge a native 'sett' topic payload into the canonical state dict."""
+    _spaboy_connection(payload, existing)
+    if payload.get("SBFWVer"):
+        existing["spaboy_firmware"] = str(payload["SBFWVer"])
     if payload.get("TSP") is not None:
         existing["setpointF"] = payload["TSP"]
     if payload.get("FF") is not None:
@@ -172,6 +219,8 @@ def normalise_native_sett(payload: dict[str, Any], existing: dict[str, Any]) -> 
 
 def normalise_native_error(payload: dict[str, Any], existing: dict[str, Any]) -> None:
     """Merge a native 'error' topic payload into the canonical state dict."""
+    if "ERR11" in payload:
+        existing["spaboy_communication_error"] = _flag(payload["ERR11"])
     errors: list[str] = []
     for i in range(64):
         key = f"ERR{i}"

@@ -84,3 +84,87 @@ async def test_configured_spaboy_before_first_reading(hass, enable_custom_integr
     assert hass.states.get("sensor.tub_spa_chlorine_level").state == "unknown"
     assert hass.states.get("select.tub_cl_range") is not None
     assert hass.states.get("button.tub_spaboy_boost") is not None
+
+
+SB_CONNECTED = "binary_sensor.tub_spaboy_connected"
+SB_PRODUCTION = "binary_sensor.tub_spaboy_chlorine_production"
+SB_STATE = "sensor.tub_spaboy_generation_state"
+
+
+async def test_spaboy_generation_and_connection(hass, enable_custom_integrations):
+    """A live YOC 3.2.14 example, followed by changes in production and boost."""
+    client = await _setup_spa(
+        hass,
+        {"cfgSB": True, "SBConnected": True, "SBFWVer": "1.0.36"},
+        {"SBConnected": True, "sbProducing": False, "sbSM": 3, "sbBoost": False,
+         "sbStat": "1100", "sbI1": 0, "sbI2": 6, "sbVout": 4},
+    )
+    client._handle_topic("error", {"ERR11": False})
+    connection = hass.states.get(SB_CONNECTED)
+    assert connection.state == "on"
+    assert connection.attributes["firmware"] == "1.0.36"
+    assert connection.attributes["status_code"] == "1100"
+    assert connection.attributes["communication_error"] is False
+    assert connection.attributes["disconnects_since_setup"] == 0
+    assert hass.states.get(SB_STATE).state == "auto_wait"
+    assert hass.states.get(SB_STATE).attributes["state_code"] == 3
+    production = hass.states.get(SB_PRODUCTION)
+    assert production.state == "off"
+    assert production.attributes["electrode_voltage_mv"] == 4
+    assert production.attributes["electrode_1_current_ma"] == 0
+    assert production.attributes["electrode_2_current_ma"] == 6
+    client._handle_topic("live", {"sbBoost": True, "sbSM": 13})
+    assert hass.states.get(SB_PRODUCTION).attributes["boost_active"] is True
+    assert hass.states.get(SB_PRODUCTION).state == "off"
+    assert hass.states.get(SB_STATE).state == "boost_response"
+    client._handle_topic("live", {"sbProducing": 1, "sbSM": 14})
+    assert hass.states.get(SB_PRODUCTION).state == "on"
+    assert hass.states.get(SB_STATE).state == "boosted"
+    client._handle_topic("live", {"sbSM": 99})
+    assert hass.states.get(SB_STATE).state == "unknown"
+    assert hass.states.get(SB_STATE).attributes["state_code"] == 99
+    assert hass.states.get(SB_PRODUCTION).state == "on"
+
+
+async def test_spaboy_link_changes_and_offline_spa(hass, enable_custom_integrations):
+    client = await _setup_spa(
+        hass, {"cfgSB": True}, {"SBConnected": True, "sbSM": 6, "sbProducing": True}
+    )
+    client._handle_topic("sett", {"SBConnected": False})
+    client._handle_topic("live", {"SBConnected": False})
+    client._handle_topic("error", {"ERR11": True})
+    link = hass.states.get(SB_CONNECTED)
+    assert link.state == "off"
+    assert link.attributes["disconnects_since_setup"] == 1
+    assert link.attributes["communication_error"] is True
+    assert link.attributes["last_disconnect"]
+    assert link.attributes["last_reconnect"] is None
+    assert hass.states.get(SB_PRODUCTION).state == hass.states.get(SB_STATE).state == "unavailable"
+    client._handle_topic("live", {"SBConnected": True})
+    assert hass.states.get(SB_CONNECTED).attributes["last_reconnect"]
+    assert hass.states.get(SB_PRODUCTION).state == hass.states.get(SB_STATE).state == "unknown"
+    client._handle_topic("live", {"sbSM": 6, "sbProducing": True})
+    assert hass.states.get(SB_PRODUCTION).state == "on"
+    assert hass.states.get(SB_STATE).state == "auto_generate"
+
+    # A failure between HA and the tub isn't a Spa Boy disconnect.
+    client._on_update({**client._state, "connected": False})
+    for entity_id in (SB_CONNECTED, SB_PRODUCTION, SB_STATE):
+        assert hass.states.get(entity_id).state == "unavailable"
+    client._handle_topic("live", {"SBConnected": True})
+    assert hass.states.get(SB_CONNECTED).attributes["disconnects_since_setup"] == 1
+
+
+async def test_spaboy_missing_data_and_late_discovery(hass, enable_custom_integrations):
+    client = await _setup_spa(hass, {"cfgSB": False}, {})
+    for entity_id in (SB_CONNECTED, SB_PRODUCTION, SB_STATE):
+        assert hass.states.get(entity_id) is None
+    client._handle_topic("sett", {"SBConnected": True})
+    client._handle_topic("live", {"sbProducing": False, "sbSM": 0})
+    await hass.async_block_till_done()
+    assert hass.states.get(SB_CONNECTED).state == "on"
+    assert hass.states.get(SB_PRODUCTION).state == "off"
+    assert hass.states.get(SB_STATE).state == "idle"
+    client._handle_topic("live", {"sbProducing": None, "sbSM": None})
+    assert hass.states.get(SB_PRODUCTION).state == "unknown"
+    assert hass.states.get(SB_STATE).state == "unknown"

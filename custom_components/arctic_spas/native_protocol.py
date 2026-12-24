@@ -24,6 +24,7 @@ import json
 import logging
 from typing import Any, Awaitable, Callable
 
+from .api import ArcticSpaApiError
 from .const import PUMP1_STATES, PUMP_STATES
 from .spa_data import (
     normalise_native_error,
@@ -39,6 +40,18 @@ _LOGGER = logging.getLogger(__name__)
 _PUMP_STEP_TIMEOUT = 6.0
 # How often to re-read the live state while waiting for a pulse to land.
 _PUMP_POLL_INTERVAL = 0.2
+
+# Econ is a live indicator. Two separate settings allow normal thermostat
+# operation during the peak and mid-peak periods.
+ECONOMY_HEATERS = ("PeakHeater", "MidPeakHeater")
+_SETTINGS_TIMEOUT = 6.0
+
+
+def economy_heaters(settings: dict[str, Any]) -> dict[str, bool] | None:
+    """Require both permissions explicitly, including when both are off."""
+    if any(settings.get(key) not in (0, 1) for key in ECONOMY_HEATERS):
+        return None
+    return {key: bool(settings[key]) for key in ECONOMY_HEATERS}
 
 
 async def _await_change(
@@ -126,6 +139,7 @@ class NativeProtocolMixin:
     _config: dict[str, Any]
     _on_update: Callable[[dict[str, Any]], None] | None
     _config_ready: asyncio.Event
+    _settings_received: asyncio.Event
     _first_live_received: asyncio.Event
 
     def _init_native_state(self) -> None:
@@ -135,6 +149,7 @@ class NativeProtocolMixin:
         self._config = {}
         self._on_update = None
         self._config_ready = asyncio.Event()
+        self._settings_received = asyncio.Event()
         self._first_live_received = asyncio.Event()
 
     # ── Public getters ───────────────────────────────────────────────────────
@@ -169,6 +184,43 @@ class NativeProtocolMixin:
     async def set_temperature(self, setpoint_f: int) -> dict[str, Any]:
         await self._send_command({"setTSP": setpoint_f})
         return {}
+
+    async def read_economy_heaters(self) -> dict[str, bool]:
+        """Get fresh settings before changing or restoring the schedule."""
+        self._settings_received.clear()
+        await self._send_command({"query": 0})
+        try:
+            await asyncio.wait_for(self._settings_received.wait(), _SETTINGS_TIMEOUT)
+        except TimeoutError as err:
+            raise ArcticSpaApiError("Timed out reading economy heater settings") from err
+        heaters = economy_heaters(self._settings)
+        if heaters is None:
+            raise ArcticSpaApiError("Spa did not report both economy heater settings")
+        return heaters
+
+    async def set_economy_heaters(self, changes: dict[str, bool]) -> None:
+        """Change only the requested heater permissions and verify the reply."""
+        if not changes or any(
+            key not in ECONOMY_HEATERS or not isinstance(value, bool)
+            for key, value in changes.items()
+        ):
+            raise ArcticSpaApiError("Invalid economy heater settings")
+        self._settings_received.clear()
+        await self._send_command({key: int(value) for key, value in changes.items()})
+        # The spa may push the new settings immediately. Also request a full
+        # snapshot for firmware that only sends settings in response to a query.
+        if not self._settings_received.is_set():
+            await self._send_command({"query": 0})
+        try:
+            async with asyncio.timeout(_SETTINGS_TIMEOUT):
+                while True:
+                    await self._settings_received.wait()
+                    self._settings_received.clear()
+                    heaters = economy_heaters(self._settings)
+                    if heaters and changes.items() <= heaters.items():
+                        return
+        except TimeoutError as err:
+            raise ArcticSpaApiError("Spa did not confirm the economy heater change") from err
 
     async def set_lights(self, on: bool) -> dict[str, Any]:
         await self._send_command({"Linext": 1})
@@ -271,6 +323,7 @@ class NativeProtocolMixin:
 
         elif topic == "sett":
             self._settings = payload.copy()
+            self._settings_received.set()
             normalise_native_sett(payload, self._state)
             if not self._config_ready.is_set():
                 self._config_ready.set()

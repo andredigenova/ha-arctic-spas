@@ -9,12 +9,14 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import ArcticSpaApiError, ArcticSpaClientBase
 from .const import DOMAIN
 from .coordinator import ArcticSpaCoordinator
+from .economy import EconomyControl
 from .entity_base import device_info
 from .spa_data import SpaCapabilities
 
@@ -171,6 +173,56 @@ async def async_setup_entry(
         if desc.capabilities_check is None or desc.capabilities_check(caps)
     ]
     async_add_entities(entities)
+    if economy := coordinator.economy:
+        economy.async_when_supported(
+            entry,
+            lambda: async_add_entities([
+                ArcticSpaEconomyHeater(coordinator, entry, economy, "PeakHeater", "Peak heating"),
+                ArcticSpaEconomyHeater(coordinator, entry, economy, "MidPeakHeater", "Mid-peak heating"),
+            ]),
+        )
+
+
+class ArcticSpaEconomyHeater(CoordinatorEntity[ArcticSpaCoordinator], SwitchEntity):
+    """Permit normal heating during one economy period."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:water-boiler"
+
+    def __init__(
+        self,
+        coordinator: ArcticSpaCoordinator,
+        entry: ConfigEntry,
+        economy: EconomyControl,
+        key: str,
+        name: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._economy = economy
+        self._key = key
+        self._attr_name = name
+        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self._attr_device_info = device_info(entry, coordinator.capabilities)
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and bool((self.coordinator.data or {}).get("connected"))
+            and self._economy.heaters is not None
+            and self._economy.until is None
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        return (self._economy.heaters or {}).get(self._key)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._economy.async_set_heater(self._key, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._economy.async_set_heater(self._key, False)
 
 
 class ArcticSpaSwitch(CoordinatorEntity[ArcticSpaCoordinator], SwitchEntity):
